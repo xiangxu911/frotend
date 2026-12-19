@@ -36,6 +36,77 @@ class DeploymentBoundaryTest(unittest.TestCase):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 receiver.parse_command(value)
 
+    def test_gateway_hands_only_validated_protocol_to_the_fixed_sudo_command(self):
+        calls = []
+
+        class Input:
+            def __init__(self):
+                self.data = bytearray()
+                self.closed = False
+            def write(self, value):
+                self.data.extend(value)
+            def close(self):
+                self.closed = True
+
+        class Child:
+            def __init__(self, argv, **kwargs):
+                calls.append(argv)
+                self.stdin = Input()
+            def wait(self):
+                calls.append(bytes(self.stdin.data))
+                return 0
+
+        self.assertEqual(receiver.handoff_to_root('deploy ' + SHA + ' 123-1', io.BytesIO(b'archive'), Child), 0)
+        self.assertEqual(calls[0], receiver.ROOT_HANDOFF)
+        self.assertEqual(calls[1], f'deploy {SHA} 123-1\narchive'.encode())
+        with self.assertRaises(ValueError):
+            receiver.handoff_to_root('id', io.BytesIO(), Child)
+
+    def test_archive_root_and_platform_paths_are_rejected(self):
+        for name in ('//server/share', 'C:/Windows/system.ini', '././../escape', 'a/./b'):
+            member = tarfile.TarInfo(name)
+            with self.subTest(name=name), self.archive([member]) as archive, self.assertRaises(ValueError):
+                receiver.checked_members(archive, SHA)
+
+    def test_snapshot_restore_rejects_links_and_paths_outside_data(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            destination = Path(temporary)
+            content = io.BytesIO()
+            with tarfile.open(fileobj=content, mode='w:gz') as archive:
+                for name, kind in (('data', tarfile.DIRTYPE), ('data/file', tarfile.REGTYPE)):
+                    member = tarfile.TarInfo(name)
+                    member.type = kind
+                    member.size = 1 if kind == tarfile.REGTYPE else 0
+                    archive.addfile(member, io.BytesIO(b'x') if member.size else None)
+            content.seek(0)
+            with tarfile.open(fileobj=content, mode='r:gz') as archive:
+                receiver.restore_data_snapshot(archive, destination)
+            self.assertEqual((destination / 'data/file').read_bytes(), b'x')
+
+            content = io.BytesIO()
+            with tarfile.open(fileobj=content, mode='w:gz') as archive:
+                member = tarfile.TarInfo('../outside')
+                member.size = 1
+                archive.addfile(member, io.BytesIO(b'x'))
+            content.seek(0)
+            with tarfile.open(fileobj=content, mode='r:gz') as archive, self.assertRaises(ValueError):
+                receiver.restore_data_snapshot(archive, destination)
+
+    def test_build_runs_in_a_restricted_systemd_unit(self):
+        captured = []
+        with tempfile.TemporaryDirectory() as temporary:
+            source = Path(temporary) / 'source'
+            source.mkdir()
+            with mock.patch.object(receiver, 'run', side_effect=lambda args, **kwargs: captured.append(args)):
+                receiver._build_command(source, 'morrow-build-test', ['/usr/bin/true'])
+        args = captured[0]
+        self.assertEqual(args[0], receiver.SYSTEMD_RUN)
+        self.assertIn(f'--uid={receiver.BUILD_USER}', args)
+        self.assertIn(f'--property=InaccessiblePaths={receiver.SHARED}', args)
+        self.assertIn(f'--property=InaccessiblePaths={receiver.BACKUPS}', args)
+        self.assertIn(['/usr/bin/true'][-1], args)
+        self.assertNotIn(receiver.SYSTEMCTL, args)
+
     def test_complete_checked_source_is_accepted(self):
         with self.archive() as archive:
             self.assertEqual(len(receiver.checked_members(archive, SHA)), 5)
@@ -84,13 +155,17 @@ class DeploymentBoundaryTest(unittest.TestCase):
 
     @unittest.skipUnless(os.name == 'posix', 'Requires Linux deployment filesystem semantics')
     def test_failed_readiness_restores_previous_release_and_data(self):
-        import pwd
+        from types import SimpleNamespace
         with tempfile.TemporaryDirectory() as temporary:
             base = Path(temporary)
             root = base / 'app'
             shared = root / 'shared'
             previous = root / 'releases/previous'
             previous.mkdir(parents=True)
+            (root / 'staging').mkdir()
+            (base / 'backups').mkdir()
+            config_dir = base / 'etc/morrow'
+            config_dir.mkdir(parents=True)
             (shared / 'data').mkdir(parents=True)
             (shared / 'data/original').write_text('before update')
             (root / 'current').symlink_to(previous)
@@ -106,9 +181,19 @@ class DeploymentBoundaryTest(unittest.TestCase):
                 if args == ['/usr/bin/systemctl', 'start', 'morrow'] and (root / 'current').resolve() != previous:
                     (shared / 'data/original').write_text('failed candidate changed data')
 
-            with (mock.patch.object(receiver, 'ROOT', root), mock.patch.object(receiver, 'SHARED', shared),
+            accounts = {
+                receiver.APP_USER: SimpleNamespace(pw_uid=1001, pw_gid=1001),
+                receiver.BUILD_USER: SimpleNamespace(pw_uid=1002, pw_gid=1002),
+            }
+            with (mock.patch.object(receiver, 'ROOT', root),
+                  mock.patch.object(receiver, 'RELEASES', root / 'releases'),
+                  mock.patch.object(receiver, 'STAGING', root / 'staging'),
+                  mock.patch.object(receiver, 'SHARED', shared),
                   mock.patch.object(receiver, 'BACKUPS', base / 'backups'),
-                  mock.patch('pwd.getpwnam', return_value=pwd.getpwuid(os.getuid())),
+                  mock.patch.object(receiver, 'DEPLOY_CONFIG', config_dir / 'deploy.json'),
+                  mock.patch('pwd.getpwnam', side_effect=accounts.__getitem__),
+                  mock.patch.object(receiver.os, 'getgrouplist', side_effect=lambda _name, gid: [gid]),
+                  mock.patch.object(receiver, '_open_deploy_lock', return_value=(root / 'test.lock').open('w+')),
                   mock.patch.object(receiver.os, 'chown'), mock.patch.object(receiver, 'run', side_effect=fake_run),
                   mock.patch.object(receiver, 'healthy', side_effect=[False, True])):
                 with self.assertRaisesRegex(RuntimeError, 'did not become ready'):
@@ -116,7 +201,8 @@ class DeploymentBoundaryTest(unittest.TestCase):
             self.assertEqual((root / 'current').resolve(), previous)
             self.assertEqual((shared / 'data/original').read_text(), 'before update')
             self.assertEqual((base / 'backups/deploy-123-1/failed-data/original').read_text(), 'failed candidate changed data')
-            self.assertEqual(commands[-1], ['/usr/bin/systemctl', 'start', 'morrow-tunnel'])
+            self.assertEqual(commands[-1], ['/usr/bin/systemctl', 'start', 'morrow'])
+            self.assertTrue(all('morrow-tunnel' not in command for command in commands))
 
 
 if __name__ == '__main__':

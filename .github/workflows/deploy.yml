@@ -1,5 +1,5 @@
 name: Deploy Morrow
-run-name: ${{ inputs.request_id && format('Morrow update {0}', inputs.request_id) || 'Deploy Morrow test server' }}
+run-name: ${{ inputs.request_id && format('Morrow update {0}', inputs.request_id) || 'Check or deploy Morrow test server' }}
 
 on:
   workflow_dispatch:
@@ -12,6 +12,11 @@ on:
         description: Optional update correlation ID
         type: string
         required: false
+      deploy:
+        description: Deploy to test-server after checks pass
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
@@ -21,10 +26,9 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  deploy:
+  test:
     if: github.ref_name == github.event.repository.default_branch
     runs-on: ubuntu-latest
-    environment: test-server
     timeout-minutes: 30
     env:
       AUTH_PASSWORD: test-password-only
@@ -66,15 +70,36 @@ jobs:
           git archive HEAD | tar -x -C source-package
           printf '%s\n' "$GITHUB_SHA" > source-package/nook-release-sha
           tar -czf source.tar.gz -C source-package .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: morrow-source-package
+          path: source.tar.gz
+          if-no-files-found: error
+          retention-days: 1
+
+  deploy:
+    needs: test
+    if: inputs.deploy && github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-latest
+    environment: test-server
+    timeout-minutes: 30
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: morrow-source-package
       - name: Deploy through a restricted SSH key
         env:
           DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
           DEPLOY_PORT: ${{ secrets.DEPLOY_PORT }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
           DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
           DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
         run: |
           [[ "$DEPLOY_HOST" =~ ^[a-zA-Z0-9.-]+$ ]]
-          [[ "$DEPLOY_PORT" =~ ^[0-9]{1,5}$ ]]
+          [[ "$DEPLOY_PORT" =~ ^[0-9]{1,5}$ ]] && (( DEPLOY_PORT >= 1 && DEPLOY_PORT <= 65535 ))
+          [[ "$DEPLOY_USER" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]]
+          [[ "$DEPLOY_USER" != root ]]
+          [[ -n "$DEPLOY_SSH_KEY" && -n "$DEPLOY_KNOWN_HOSTS" ]]
           umask 077
           mkdir -p "$RUNNER_TEMP/morrow-ssh"
           printf '%s\n' "$DEPLOY_SSH_KEY" > "$RUNNER_TEMP/morrow-ssh/key"
@@ -82,4 +107,4 @@ jobs:
           ssh -i "$RUNNER_TEMP/morrow-ssh/key" -p "$DEPLOY_PORT" \
             -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
             -o UserKnownHostsFile="$RUNNER_TEMP/morrow-ssh/known_hosts" \
-            "root@$DEPLOY_HOST" "deploy $GITHUB_SHA $GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" < source.tar.gz
+            "$DEPLOY_USER@$DEPLOY_HOST" "deploy $GITHUB_SHA $GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" < source.tar.gz

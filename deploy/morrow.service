@@ -7,9 +7,9 @@ After=network-online.target
 Type=simple
 User=morrow
 Group=morrow
-WorkingDirectory=/opt/morrow
+WorkingDirectory=/opt/morrow/current
 Environment=PYTHONUNBUFFERED=1
-ExecStart=/opt/morrow/.venv/bin/gunicorn --workers 1 --worker-class gthread --threads 8 --bind 127.0.0.1:5151 --timeout 180 --graceful-timeout 120 --error-logfile - wsgi:app
+ExecStart=/opt/morrow/current/.venv/bin/gunicorn --workers 1 --worker-class gthread --threads 8 --bind 127.0.0.1:5151 --timeout 180 --graceful-timeout 120 --error-logfile - wsgi:app
 Restart=on-failure
 RestartSec=5
 TimeoutStopSec=150
@@ -17,6 +17,9 @@ KillMode=control-group
 UMask=0077
 NoNewPrivileges=true
 PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/morrow/shared/data
 
 [Install]
 WantedBy=multi-user.target

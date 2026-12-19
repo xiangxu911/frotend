@@ -293,11 +293,24 @@ sudo journalctl -u morrow -n 80 --no-pager
 
 此流程使用 `/opt/morrow/current` 指向版本目录，持久数据和环境文件分别位于 `/opt/morrow/shared/data`、`/opt/morrow/shared/morrow.env`，独立于源码版本。它与前文直接检出到 `/opt/morrow` 的手动部署布局不同；已有安装应先完成目录迁移并验证，不要直接覆盖。
 
-主机需要 Python 3.11 或更新版本、Node.js 20、npm 和两个已配置的 systemd 服务：`morrow` 运行应用，`morrow-tunnel` 提供入口。应用仅监听本机 5151。安装 `scripts/deploy_receiver.py` 到 root 拥有、普通用户不可修改的 `/usr/local/sbin/morrow-deploy-receiver`，并为 GitHub 创建专用 SSH 密钥。将公钥追加到服务器授权文件时使用以下限制，保留已有管理密钥：
+依赖声明没有固定 Python 最低版本；当前 Flask 和 cryptography 发行版要求 Python 3.9 或更高。此部署固定使用 Python 3.11，与部署测试矩阵一致。Alibaba Cloud Linux 3 自带的 Python 3.6 不能运行应用或接收器。用 uv 将 Python 单独安装到 `/opt/morrow/runtime`，不替换系统 Python：
+
+```bash
+sudo install -d -o root -g root -m 755 /opt/morrow/runtime/bin /opt/morrow/runtime/python
+curl -LsSf https://astral.sh/uv/install.sh | sudo env UV_UNMANAGED_INSTALL=/opt/morrow/runtime/bin UV_NO_MODIFY_PATH=1 sh
+sudo env UV_PYTHON_INSTALL_DIR=/opt/morrow/runtime/python UV_PYTHON_BIN_DIR=/opt/morrow/runtime/bin /opt/morrow/runtime/bin/uv python install 3.11
+/opt/morrow/runtime/bin/python3.11 --version
+```
+
+主机还需要 Node.js 20 或更新版本、npm 和一个 root 管理的 `morrow.service`。应用仅监听本机 5151；部署过程只停止和启动 `morrow.service`，不操作反向代理、域名或其他 systemd 服务。专用 SSH 登录账户为 `morrow-deploy`，无密码登录；授权密钥强制执行 root 管理的接收器。`morrow-build` 只用于隔离依赖构建，应用服务以 `morrow` 身份运行。部署账户只可运行 root 拥有的固定接收器；sudoers 只允许其 `--root-receiver` 这一条精确命令，不授予通用 sudo。接收器、sudoers、systemd 服务和 `/etc/morrow/deploy.json` 必须由 root 管理，且部署账户不可写。请在 Workbench 中先检查现有账户、目录、服务和 5151 端口，确认没有冲突后再初始化；任何同名现有资源都应先停下核对，不能覆盖。
+
+root 接收器先限制归档路径、类型、提交标记、文件数和体积；构建由 `morrow-build` 在 systemd 沙箱运行，只能写本次源码目录，无法访问共享数据、备份、root 配置或接收器。预检使用空的临时数据库，不复制用户数据库。固定的发布根目录为 `/opt/morrow/releases`，持久数据和环境文件位于 `/opt/morrow/shared/data` 与 `/opt/morrow/shared/morrow.env`；这些路径必须由 root 建立并保护，现有 Morrow 服务需已按此布局配置。
 
 ```text
-restrict,command="/usr/bin/python3.11 /usr/local/sbin/morrow-deploy-receiver" ssh-ed25519 REPLACE_WITH_DEPLOY_PUBLIC_KEY
+restrict,command="/opt/morrow/runtime/bin/python3.11 /usr/local/sbin/morrow-deploy-receiver" ssh-ed25519 REPLACE_WITH_DEPLOY_PUBLIC_KEY
 ```
+
+将该行写入 `/var/lib/morrow-deploy/.ssh/authorized_keys`，文件及父目录由 root 拥有且部署账户不可修改；不要替换该文件中不相关的其他密钥。root 管理的 `/etc/sudoers.d/morrow-deploy` 只允许 `/opt/morrow/runtime/bin/python3.11 /usr/local/sbin/morrow-deploy-receiver --root-receiver`，并须用 `visudo -cf` 检查。不要给部署账户通配 sudo 规则或其他 sudo 命令。安装接收器后设为 `root:root`、模式 `0755`；sudoers 设为 `root:root`、模式 `0440`。
 
 在 GitHub 的 `test-server` Environment 中配置以下 Secrets；私钥和实际连接信息均不写入仓库或 `.env`：
 
@@ -305,14 +318,15 @@ restrict,command="/usr/bin/python3.11 /usr/local/sbin/morrow-deploy-receiver" ss
 | --- | --- |
 | `DEPLOY_HOST` | 服务器 IP 或主机名，如 `server.example.com` |
 | `DEPLOY_PORT` | SSH 端口，如 `22` |
+| `DEPLOY_USER` | 固定填写 `morrow-deploy`，不能填 `root` |
 | `DEPLOY_SSH_KEY` | 专用部署私钥的完整文本 |
 | `DEPLOY_KNOWN_HOSTS` | 通过独立可信连接核对过的 SSH 主机公钥记录 |
 
 需要指定软件镜像时，可在服务器的 `/etc/morrow/deploy.json` 配置 `pip_index_url` 和 `npm_registry`；该文件由 root 管理，不进入源码和备份导出。
 
-服务器先校验归档路径、类型、体积和提交标记，再创建独立虚拟环境、安装依赖，并用现有数据库的临时副本验证迁移和鉴权。此时现有服务继续运行。切换阶段暂停入口及应用，在 root 专属的 `/var/backups/morrow` 保存包含数据库和附件的本机快照，然后切换版本、检查就绪并恢复入口。失败时恢复旧数据和旧版本；失败候选数据另存，便于排查。本机快照只供运维恢复，不替代应用中的加密导出和异地备份。
+服务器先校验归档路径、类型、体积和提交标记，再由隔离的 `morrow-build` 创建依赖并用空数据库做应用预检。切换时只短暂停止 `morrow.service`，在 root 专属的 `/var/backups/morrow` 保存包含数据库和附件的本机快照，然后切换版本、检查就绪并恢复应用。反向代理和域名配置不变；重启期间请求可能短暂无法连接。失败时恢复旧数据和旧版本；失败候选数据另存，便于排查。本机快照只供运维恢复，不替代应用中的加密导出和异地备份。
 
-首次配置后，到 Actions → Deploy Morrow → Run workflow 执行。部署采用串行执行；失败时先检查该次运行和服务器私密构建日志，不要重复发送同一个请求。此工作流不修改独立的公开演示站。 音乐桥接使用官方仓库的固定源码提交，保留与原安装包相同的运行时；不依赖已下架的 npm 版本。
+先在 Actions → Deploy Morrow → Run workflow 中保持 `deploy` 未勾选，只运行 Ubuntu 测试和打包；测试成功且服务器已按本节初始化后，才勾选 `deploy` 执行部署。测试作业不绑定 `test-server` Environment，也不会读取部署 Secrets。部署采用串行执行；失败时先检查该次运行和服务器私密构建日志，不要重复发送同一个请求。此工作流不修改独立的公开演示站。音乐桥接使用官方仓库的固定源码提交，保留与原安装包相同的运行时；不依赖已下架的 npm 版本。
 
 服务器体检、每天 06:30 自动检查和网页内主分支更新的配置见 [维护入口](MAINTENANCE.md)。新版本使用 `/api/health/live` 验证数据库基础就绪；回滚到尚无该接口的旧版本时才兼容 `/api/auth/check`。
 
