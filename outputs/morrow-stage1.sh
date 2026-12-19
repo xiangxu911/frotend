@@ -63,7 +63,17 @@ if [[ -e "$RUNTIME/$MARKER" || -L "$RUNTIME/$MARKER" ]]; then
  exit 0
 fi
 [[ ! -e "$RUNTIME" && ! -L "$RUNTIME" ]] || fail 'Unmarked runtime exists; refusing takeover.'
-if [[ -e "$ROOT" ]]; then x=$(find "$ROOT" -mindepth 1 -maxdepth 1 -print -quit); [[ -z "$x" ]] || fail "Unmarked Morrow resource exists: $x"; else install -d -o root -g root -m 0755 "$ROOT"; fi
+if [[ -e "$ROOT" ]]; then
+  while IFS= read -r -d '' stale; do
+    [[ -d "$stale" && ! -L "$stale" ]] || fail "Invalid stale stage workspace: $stale"
+    [[ "$(stat -c %u "$stale")" == 0 && "$(stat -c %a "$stale")" == 700 ]] || fail "Untrusted stale stage workspace: $stale"
+    rm -rf --one-file-system -- "$stale"
+  done < <(find "$ROOT" -mindepth 1 -maxdepth 1 -name '.stage1-work.*' -print0)
+  x=$(find "$ROOT" -mindepth 1 -maxdepth 1 -print -quit)
+  [[ -z "$x" ]] || fail "Unmarked Morrow resource exists: $x"
+else
+  install -d -o root -g root -m 0755 "$ROOT"
+fi
 checkdir "$ROOT"
 WORK=$(mktemp -d "$ROOT/.stage1-work.XXXXXXXX")
 chmod 0700 "$WORK"
