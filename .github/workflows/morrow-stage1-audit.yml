@@ -1,0 +1,27 @@
+name: Morrow Stage 1 Isolated Linux Audit
+on:
+  push:
+    branches: [codex/morrow-stage1-audit-20261219]
+permissions:
+  contents: read
+jobs:
+  isolated-alinux3:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Bash syntax check
+        run: bash -n outputs/morrow-stage1.sh
+      - name: Install and validate in disposable Alibaba Cloud Linux 3 container
+        run: |
+          docker pull alibaba-cloud-linux-3-registry.cn-hangzhou.cr.aliyuncs.com/alinux3/alinux3:latest
+          docker run --rm --privileged -v "$PWD:/workspace:ro" alibaba-cloud-linux-3-registry.cn-hangzhou.cr.aliyuncs.com/alinux3/alinux3:latest bash -lc '
+            set -e
+            command -v curl >/dev/null || (yum install -y curl)
+            command -v flock >/dev/null || (yum install -y util-linux)
+            bash -n /workspace/outputs/morrow-stage1.sh
+            MORROW_STAGE1_CLEAN=1 bash /workspace/outputs/morrow-stage1.sh
+            test -f /opt/morrow/runtime/.morrow-stage1-complete
+            /opt/morrow/runtime/bin/uv --version
+            /opt/morrow/runtime/bin/python3.11 -m pip --version
+          '
