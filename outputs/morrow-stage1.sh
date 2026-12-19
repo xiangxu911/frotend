@@ -6,7 +6,7 @@ if [[ "$(printenv MORROW_STAGE1_CLEAN 2>/dev/null || true)" != 1 ]]; then
 fi
 UV_VERSION=0.14.0
 PYTHON_VERSION=3.11.18
-PYTHON_BUILD=20261211
+PYTHON_BUILD=20261215
 ROOT=/opt/morrow
 RUNTIME=$ROOT/runtime
 MARKER=.morrow-stage1-complete
@@ -17,8 +17,8 @@ trap 'rc=$?; printf "ERROR: stage 1 failed at line %s (exit %s)\n" "$LINENO" "$r
 grep -Eq '^ID="?alinux"?$' /etc/os-release || fail 'Expected Alibaba Cloud Linux.'
 for c in curl sha256sum tar install stat readlink find awk getent flock mktemp env; do command -v "$c" >/dev/null || fail "Missing command: $c"; done
 case "$(uname -m)" in
- x86_64) UV_TARGET=x86_64-unknown-linux-gnu; UV_SHA=5ef099434875a9c9178db4c6d058b829f9b0619aaf9258ee38dec848acc216b9; PY_TARGET=x86_64-unknown-linux-gnu; PY_SHA=e038c7241118a5a659c95520bd342a455268e2b4e1c59c0e03ff2dca98177e45 ;;
- aarch64) UV_TARGET=aarch64-unknown-linux-gnu; UV_SHA=8c02faed8eca1fba99194a9ee56c4795ff78d894bb28559cc2898257d7a88fef; PY_TARGET=aarch64-unknown-linux-gnu; PY_SHA=d512bbc51fe09c339a74b9212812f16dc96b9c182599cbe1b9342f1c378778b8 ;;
+ x86_64) UV_TARGET=x86_64-unknown-linux-gnu; UV_SHA=5ef099434875a9c9178db4c6d058b829f9b0619aaf9258ee38dec848acc216b9; PY_TARGET=x86_64-unknown-linux-gnu; PY_SHA=5f30d27b1b62ad31d6a229d8da25a8d331fecde5ee64f8aef0ed53be0dadd0a3 ;;
+ aarch64) UV_TARGET=aarch64-unknown-linux-gnu; UV_SHA=8c02faed8eca1fba99194a9ee56c4795ff78d894bb28559cc2898257d7a88fef; PY_TARGET=aarch64-unknown-linux-gnu; PY_SHA=d7724ebe89a9e37ebd1e973f618c691dc434dd588994b41847215689a2e3bba0 ;;
  *) fail "Unsupported architecture: $(uname -m)" ;;
 esac
 BODY="uv=$UV_VERSION
@@ -95,8 +95,8 @@ curl --disable --fail --location --silent --show-error --proto '=https' --tlsv1.
 printf '%s  %s\n' "$UV_SHA" "$UV_ARCH" | sha256sum --check -
 tar -xzf "$UV_ARCH" -C "$WORK" --no-same-owner --no-same-permissions "uv-$UV_TARGET/uv"
 install -o root -g root -m 0755 "$WORK/uv-$UV_TARGET/uv" "$STAGE/bin/uv"
-PY_ARCHIVE=cpython-$PYTHON_VERSION+$PYTHON_BUILD-$PY_TARGET-install_only.tar.gz
-curl --disable --fail --location --silent --show-error --proto '=https' --tlsv1.2 "https://github.com/astral-sh/python-build-standalone/releases/download/$PYTHON_BUILD/cpython-$PYTHON_VERSION%2B$PYTHON_BUILD-$PY_TARGET-install_only.tar.gz" --output "$WORK/$PY_ARCHIVE"
+PY_ARCHIVE=cpython-$PYTHON_VERSION+$PYTHON_BUILD-$PY_TARGET-install_only_stripped.tar.gz
+curl --disable --fail --location --silent --show-error --proto '=https' --tlsv1.2 "https://github.com/astral-sh/python-build-standalone/releases/download/$PYTHON_BUILD/cpython-$PYTHON_VERSION%2B$PYTHON_BUILD-$PY_TARGET-install_only_stripped.tar.gz" --output "$WORK/$PY_ARCHIVE"
 printf '%s  %s\n' "$PY_SHA" "$WORK/$PY_ARCHIVE" | sha256sum --check -
 cp "$WORK/$PY_ARCHIVE" "$WORK/mirror/$PYTHON_BUILD/$PY_ARCHIVE"
 env -i HOME="$WORK/home" PATH=/usr/bin:/bin LANG=C LC_ALL=C UV_NO_MODIFY_PATH=1 UV_CACHE_DIR="$WORK/uv-cache" UV_PYTHON_CACHE_DIR="$WORK/py-cache" UV_PYTHON_INSTALL_DIR="$STAGE/python" UV_PYTHON_BIN_DIR="$STAGE/bin" UV_PYTHON_CPYTHON_BUILD="$PYTHON_BUILD" UV_PYTHON_INSTALL_MIRROR="file://$WORK/mirror" "$STAGE/bin/uv" --no-config python install --managed-python --reinstall "$PYTHON_VERSION"
