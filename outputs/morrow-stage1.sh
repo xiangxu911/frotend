@@ -127,4 +127,3 @@ validate "$STAGE" 1
 mv -T "$STAGE" "$RUNTIME"
 validate "$RUNTIME" 1
 printf 'Stage 1 complete: %s; %s\n' "$("$RUNTIME/bin/uv" --version)" "$("$RUNTIME/bin/python3.11" --version 2>&1)"
-
