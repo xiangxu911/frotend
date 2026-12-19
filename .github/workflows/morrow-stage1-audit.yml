@@ -7,22 +7,20 @@ permissions:
 jobs:
   isolated-alinux3:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - name: Bash syntax check
         run: bash -n outputs/morrow-stage1.sh
-      - name: Install and validate in disposable Alibaba Cloud Linux 3 container
+      - name: Fault-injection and install matrix in disposable Alibaba Cloud Linux 3 container
         run: |
           docker pull alibaba-cloud-linux-3-registry.cn-hangzhou.cr.aliyuncs.com/alinux3/alinux3:latest
           docker run --rm --privileged -v "$PWD:/workspace:ro" alibaba-cloud-linux-3-registry.cn-hangzhou.cr.aliyuncs.com/alinux3/alinux3:latest bash -lc '
             set -e
-            yum install -y curl tar util-linux coreutils findutils
-            mkdir -p /run/lock
-            chmod 0755 /run/lock
-            bash -n /workspace/outputs/morrow-stage1.sh
-            env -i HOME=/root PATH=/usr/sbin:/usr/bin:/sbin:/bin LANG=C LC_ALL=C MORROW_STAGE1_CLEAN=1 /usr/bin/bash --noprofile --norc /workspace/outputs/morrow-stage1.sh
-            test -f /opt/morrow/runtime/.morrow-stage1-complete
-            /opt/morrow/runtime/bin/uv --version
-            /opt/morrow/runtime/bin/python3.11 -m pip --version
+            yum install -y curl util-linux coreutils findutils
+            rpm_url=http://mirrors.cloud.aliyuncs.com/alinux/3/updates/x86_64/Packages/tar-1.30-13.0.1.al8.x86_64.rpm
+            curl --fail --location --retry 3 --connect-timeout 15 --max-time 120 "$rpm_url" -o /tmp/tar.rpm
+            rpm -Uvh /tmp/tar.rpm
+            mkdir -p /run/lock && chmod 0755 /run/lock
+            bash /workspace/tests/morrow-stage1-isolated.sh
           '

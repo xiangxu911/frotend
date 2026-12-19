@@ -81,9 +81,14 @@ trap 'rc=$?; if [[ -d "$WORK" && ! -L "$WORK" && "$(stat -c %u "$WORK")" == 0 &&
 STAGE=$WORK/runtime
 mkdir -m 0755 "$STAGE" "$STAGE/bin" "$STAGE/python"
 mkdir -m 0700 "$WORK/home" "$WORK/uv-cache" "$WORK/py-cache" "$WORK/mirror" "$WORK/mirror/$PYTHON_BUILD"
-SYS_PY=$(readlink -f /usr/bin/python3)
-SYS_VER=$(/usr/bin/python3 --version 2>&1)
-SYS_SHA=$(sha256sum "$SYS_PY" | awk '{print $1}')
+if [[ -x /usr/bin/python3 ]]; then
+  SYS_PRESENT=1
+  SYS_PY=$(readlink -f /usr/bin/python3)
+  SYS_VER=$(/usr/bin/python3 --version 2>&1)
+  SYS_SHA=$(sha256sum "$SYS_PY" | awk '{print $1}')
+else
+  SYS_PRESENT=0
+fi
 [[ "$PATH" == /usr/sbin:/usr/bin:/sbin:/bin ]] || fail 'PATH isolation failed.'
 UV_ARCH=$WORK/uv.tar.gz
 curl --disable --fail --location --silent --show-error --proto '=https' --tlsv1.2 "https://github.com/astral-sh/uv/releases/download/$UV_VERSION/uv-$UV_TARGET.tar.gz" --output "$UV_ARCH"
@@ -98,7 +103,11 @@ env -i HOME="$WORK/home" PATH=/usr/bin:/bin LANG=C LC_ALL=C UV_NO_MODIFY_PATH=1 
 validate "$STAGE" 0
 "$STAGE/bin/python3.11" -m venv "$WORK/venv-check"
 "$WORK/venv-check/bin/python" -m pip --version >/dev/null
-[[ "$(readlink -f /usr/bin/python3)" == "$SYS_PY" && "$(/usr/bin/python3 --version 2>&1)" == "$SYS_VER" && "$(sha256sum "$SYS_PY" | awk '{print $1}')" == "$SYS_SHA" ]] || fail 'System Python changed.'
+if [[ "$SYS_PRESENT" == 1 ]]; then
+  [[ "$(readlink -f /usr/bin/python3)" == "$SYS_PY" && "$(/usr/bin/python3 --version 2>&1)" == "$SYS_VER" && "$(sha256sum "$SYS_PY" | awk '{print $1}')" == "$SYS_SHA" ]] || fail 'System Python changed.'
+else
+  [[ ! -e /usr/bin/python3 && ! -L /usr/bin/python3 ]] || fail 'System Python appeared during installation.'
+fi
 [[ "$PATH" == /usr/sbin:/usr/bin:/sbin:/bin ]] || fail 'PATH changed.'
 printf '%s\n' "$BODY" > "$STAGE/$MARKER"
 chown root:root "$STAGE/$MARKER"; chmod 0600 "$STAGE/$MARKER"
