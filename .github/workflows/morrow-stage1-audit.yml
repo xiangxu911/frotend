@@ -11,16 +11,18 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Bash syntax check
-        run: bash -n outputs/morrow-stage1.sh
+        run: bash -n outputs/morrow-stage1.sh && bash -n tests/morrow-stage1-isolated.sh
+      - name: Prepare static tar utility
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y busybox-static
+          /usr/bin/busybox tar --help
       - name: Fault-injection and install matrix in disposable Alibaba Cloud Linux 3 container
         run: |
           docker pull alibaba-cloud-linux-3-registry.cn-hangzhou.cr.aliyuncs.com/alinux3/alinux3:latest
-          docker run --rm --privileged -v "$PWD:/workspace:ro" alibaba-cloud-linux-3-registry.cn-hangzhou.cr.aliyuncs.com/alinux3/alinux3:latest bash -lc '
+          docker run --rm --privileged -v "$PWD:/workspace:ro" -v /usr/bin/busybox:/usr/bin/busybox:ro alibaba-cloud-linux-3-registry.cn-hangzhou.cr.aliyuncs.com/alinux3/alinux3:latest bash -lc '
             set -e
-            yum install -y curl util-linux coreutils findutils
-            rpm_url=http://mirrors.cloud.aliyuncs.com/alinux/3/updates/x86_64/Packages/tar-1.30-13.0.1.al8.x86_64.rpm
-            curl --fail --location --retry 3 --connect-timeout 15 --max-time 120 "$rpm_url" -o /tmp/tar.rpm
-            rpm -Uvh /tmp/tar.rpm
+            ln -s /usr/bin/busybox /usr/bin/tar
             mkdir -p /run/lock && chmod 0755 /run/lock
             bash /workspace/tests/morrow-stage1-isolated.sh
           '
