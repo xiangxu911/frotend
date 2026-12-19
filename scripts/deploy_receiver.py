@@ -255,7 +255,9 @@ def _finalize_release(release, app_gid):
             info = path.lstat()
             if stat.S_ISLNK(info.st_mode):
                 resolved = path.resolve(strict=False)
-                if not (resolved.is_relative_to(release) or resolved.is_relative_to('/usr')):
+                allowed_shared_links = {SHARED / 'morrow.env', SHARED / 'data'}
+                if not (resolved.is_relative_to(release) or resolved.is_relative_to('/usr')
+                        or resolved in allowed_shared_links):
                     raise ValueError('Build output contains an out-of-scope symlink.')
                 os.chown(path, 0, app_gid, follow_symlinks=False)
                 continue
@@ -269,7 +271,9 @@ def _finalize_release(release, app_gid):
             info = path.lstat()
             if stat.S_ISLNK(info.st_mode):
                 resolved = path.resolve(strict=False)
-                if not (resolved.is_relative_to(release) or resolved.is_relative_to('/usr')):
+                allowed_shared_links = {SHARED / 'morrow.env', SHARED / 'data'}
+                if not (resolved.is_relative_to(release) or resolved.is_relative_to('/usr')
+                        or resolved in allowed_shared_links):
                     raise ValueError('Build output contains an out-of-scope symlink.')
                 os.chown(path, 0, app_gid, follow_symlinks=False)
             else:
@@ -470,9 +474,9 @@ def deploy(sha, request_id, stream):
                 shutil.rmtree(npm_cache)
             os.replace(source, final_release)
             build_root.rmdir()
-            _finalize_release(final_release, app.pw_gid)
             os.symlink(SHARED / 'morrow.env', final_release / '.env')
             os.symlink(SHARED / 'data', final_release / 'data')
+            _finalize_release(final_release, app.pw_gid)
             os.chown(final_release / '.env', 0, app.pw_gid, follow_symlinks=False)
             os.chown(final_release / 'data', 0, app.pw_gid, follow_symlinks=False)
             release_ready = True
