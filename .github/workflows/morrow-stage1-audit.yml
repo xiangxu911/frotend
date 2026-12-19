@@ -17,10 +17,9 @@ jobs:
           docker pull alibaba-cloud-linux-3-registry.cn-hangzhou.cr.aliyuncs.com/alinux3/alinux3:latest
           docker run --rm --privileged -v "$PWD:/workspace:ro" alibaba-cloud-linux-3-registry.cn-hangzhou.cr.aliyuncs.com/alinux3/alinux3:latest bash -lc '
             set -e
-            command -v curl >/dev/null || (yum install -y curl)
-            command -v flock >/dev/null || (yum install -y util-linux)
+            for package in curl tar util-linux coreutils findutils; do yum install -y "$package"; done
             bash -n /workspace/outputs/morrow-stage1.sh
-            MORROW_STAGE1_CLEAN=1 bash /workspace/outputs/morrow-stage1.sh
+            env -i HOME=/root PATH=/usr/sbin:/usr/bin:/sbin:/bin LANG=C LC_ALL=C MORROW_STAGE1_CLEAN=1 /usr/bin/bash --noprofile --norc /workspace/outputs/morrow-stage1.sh
             test -f /opt/morrow/runtime/.morrow-stage1-complete
             /opt/morrow/runtime/bin/uv --version
             /opt/morrow/runtime/bin/python3.11 -m pip --version
