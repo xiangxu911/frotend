@@ -100,6 +100,7 @@ curl --disable --fail --location --silent --show-error --proto '=https' --tlsv1.
 printf '%s  %s\n' "$PY_SHA" "$WORK/$PY_ARCHIVE" | sha256sum --check -
 cp "$WORK/$PY_ARCHIVE" "$WORK/mirror/$PYTHON_BUILD/$PY_ARCHIVE"
 env -i HOME="$WORK/home" PATH=/usr/bin:/bin LANG=C LC_ALL=C UV_NO_MODIFY_PATH=1 UV_CACHE_DIR="$WORK/uv-cache" UV_PYTHON_CACHE_DIR="$WORK/py-cache" UV_PYTHON_INSTALL_DIR="$STAGE/python" UV_PYTHON_BIN_DIR="$STAGE/bin" UV_PYTHON_CPYTHON_BUILD="$PYTHON_BUILD" UV_PYTHON_INSTALL_MIRROR="file://$WORK/mirror" "$STAGE/bin/uv" --no-config python install --managed-python --reinstall "$PYTHON_VERSION"
+chmod -R go-w -- "$STAGE"
 validate "$STAGE" 0
 "$STAGE/bin/python3.11" -m venv "$WORK/venv-check"
 "$WORK/venv-check/bin/python" -m pip --version >/dev/null
