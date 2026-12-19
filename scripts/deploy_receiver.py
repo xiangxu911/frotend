@@ -32,6 +32,10 @@ except ImportError:  # Windows can run the protocol and archive regression tests
     pwd = None
 
 ROOT = Path('/opt/morrow')
+RUNTIME = ROOT / 'runtime'
+RUNTIME_BIN = RUNTIME / 'bin'
+RUNTIME_PYTHON = RUNTIME / 'python'
+PYTHON = RUNTIME_BIN / 'python3.11'
 RELEASES = ROOT / 'releases'
 STAGING = ROOT / 'staging'
 SHARED = ROOT / 'shared'
@@ -40,15 +44,16 @@ DEPLOY_CONFIG = Path('/etc/morrow/deploy.json')
 DEPLOY_CONFIG_DIR = DEPLOY_CONFIG.parent
 APP_USER = 'morrow'
 BUILD_USER = 'morrow-build'
+DEPLOY_USER = 'morrow-deploy'
 MAX_ARCHIVE = 64 * 1024 * 1024
 MAX_EXPANDED = 256 * 1024 * 1024
 MAX_MEMBERS = 10000
 MAX_COMMAND_BYTES = 128
 ROOT_RECEIVER_ARG = '--root-receiver'
-PYTHON = '/opt/morrow/runtime/bin/python3.11'
+RECEIVER_PATH = Path('/usr/local/sbin/morrow-deploy-receiver')
+SUDOERS_PATH = Path('/etc/sudoers.d/morrow-deploy')
 ROOT_HANDOFF = [
-    '/usr/bin/sudo', '-n', '--', '/opt/morrow/runtime/bin/python3.11',
-    '/usr/local/sbin/morrow-deploy-receiver', ROOT_RECEIVER_ARG,
+    '/usr/bin/sudo', '-n', '--', str(PYTHON), str(RECEIVER_PATH), ROOT_RECEIVER_ARG,
 ]
 SYSTEMD_RUN = '/usr/bin/systemd-run'
 SYSTEMCTL = '/usr/bin/systemctl'
@@ -120,15 +125,43 @@ def validate_layout():
         raise ValueError('The privileged receiver requires Linux account lookup.')
     app = pwd.getpwnam(APP_USER)
     builder = pwd.getpwnam(BUILD_USER)
-    if app.pw_uid == 0 or builder.pw_uid == 0 or app.pw_uid == builder.pw_uid:
-        raise ValueError('Morrow runtime and build accounts must be separate non-root users.')
+    deployer = pwd.getpwnam(DEPLOY_USER)
+    if (app.pw_uid == 0 or builder.pw_uid == 0 or deployer.pw_uid == 0
+            or len({app.pw_uid, builder.pw_uid, deployer.pw_uid}) != 3):
+        raise ValueError('Morrow app, build, and deploy accounts must be separate non-root users.')
     if (app.pw_gid in os.getgrouplist(BUILD_USER, builder.pw_gid)
-            or builder.pw_gid in os.getgrouplist(APP_USER, app.pw_gid)):
-        raise ValueError('The build account must not belong to the Morrow runtime group.')
+            or builder.pw_gid in os.getgrouplist(APP_USER, app.pw_gid)
+            or app.pw_gid in os.getgrouplist(DEPLOY_USER, deployer.pw_gid)
+            or builder.pw_gid in os.getgrouplist(DEPLOY_USER, deployer.pw_gid)):
+        raise ValueError('The Morrow app, build, and deploy accounts must not share groups.')
 
-    for path in (Path('/opt'), ROOT, RELEASES, STAGING, SHARED, Path('/var'),
+    for path in (Path('/opt'), ROOT, RUNTIME, RUNTIME_BIN, RUNTIME_PYTHON,
+                 RELEASES, STAGING, SHARED, Path('/var'),
                  Path('/var/backups'), BACKUPS):
         _owned_directory(path, 0, private=(path == BACKUPS))
+    python_info = PYTHON.lstat()
+    if stat.S_ISLNK(python_info.st_mode):
+        python_target = PYTHON.resolve(strict=True)
+        if not python_target.is_relative_to(RUNTIME_PYTHON.resolve(strict=True)):
+            raise ValueError('The managed Python interpreter must stay inside its root-owned runtime directory.')
+        parent = python_target.parent
+        while parent != RUNTIME_PYTHON.parent:
+            _owned_directory(parent, 0)
+            parent = parent.parent
+        _owned_regular_file(python_target, 0)
+    else:
+        _owned_regular_file(PYTHON, 0)
+    _owned_directory(Path('/usr'), 0)
+    _owned_directory(Path('/usr/local'), 0)
+    _owned_directory(RECEIVER_PATH.parent, 0)
+    _owned_regular_file(RECEIVER_PATH, 0)
+    _owned_directory(SUDOERS_PATH.parent, 0)
+    _owned_regular_file(SUDOERS_PATH, 0)
+    expected_sudoers = (
+        f'{DEPLOY_USER} ALL=(root) NOPASSWD: {PYTHON} {RECEIVER_PATH} {ROOT_RECEIVER_ARG}\n'
+    )
+    if SUDOERS_PATH.read_text(encoding='utf-8') != expected_sudoers:
+        raise ValueError('The Morrow deploy sudoers rule does not match the single permitted command.')
     _owned_directory(DEPLOY_CONFIG_DIR, 0)
     _owned_directory(SHARED / 'data', app.pw_uid, private=True)
     _owned_regular_file(SHARED / 'morrow.env', app.pw_uid, private=True)
